@@ -19,7 +19,11 @@ import {
   db,
   handleFirestoreError,
 } from './firebase';
-import { CONTACT_INFO, TURNAROUND_GAP_MINUTES } from '../data/fisadriveData';
+import {
+  CONTACT_INFO,
+  MIN_BOOKING_LEAD_MINUTES,
+  TURNAROUND_GAP_MINUTES,
+} from '../data/fisadriveData';
 import type {
   ApplicantProfile,
   BookingStatus,
@@ -31,6 +35,7 @@ import type {
 } from '../types/booking';
 
 export const TRAVEL_BUFFER_MINUTES = TURNAROUND_GAP_MINUTES;
+export const BOOKING_LEAD_MINUTES = MIN_BOOKING_LEAD_MINUTES;
 const SLOT_STEP_MINUTES = 30;
 const TRAVEL_BUFFER_BLOCKS = Math.ceil(TRAVEL_BUFFER_MINUTES / SLOT_STEP_MINUTES);
 
@@ -43,7 +48,7 @@ export interface DateSlotAvailability {
   bufferSlots: string[];
 }
 
-export type SlotAvailabilityStatus = 'available' | 'booked' | 'buffer' | 'conflict';
+export type SlotAvailabilityStatus = 'available' | 'booked' | 'buffer' | 'conflict' | 'past';
 
 const ALLOWED_SERVICES = [
   'Manual Lessons',
@@ -125,11 +130,51 @@ export function isStartTimeAvailable(
   return !needed.some((slot) => takenSet.has(slot));
 }
 
+export function formatLocalIsoDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function isSlotPastLeadTime(
+  dateIso: string,
+  slotTime: string,
+  now: Date = new Date(),
+  leadMinutes: number = BOOKING_LEAD_MINUTES
+): boolean {
+  const dateParts = dateIso.split('-').map((p) => Number(p));
+  const timeParts = slotTime.split(':').map((p) => Number(p));
+  if (
+    dateParts.length !== 3 ||
+    timeParts.length !== 2 ||
+    dateParts.some(Number.isNaN) ||
+    timeParts.some(Number.isNaN)
+  ) {
+    return false;
+  }
+  const slotDate = new Date(
+    dateParts[0],
+    dateParts[1] - 1,
+    dateParts[2],
+    timeParts[0],
+    timeParts[1],
+    0,
+    0
+  );
+  return slotDate.getTime() >= now.getTime() + leadMinutes * 60_000;
+}
+
 export function getSlotAvailabilityStatus(
   startTime: string,
   durationHours: SessionDurationHours,
-  availability: DateSlotAvailability
+  availability: DateSlotAvailability,
+  dateIso?: string,
+  now?: Date
 ): SlotAvailabilityStatus {
+  if (dateIso && !isSlotPastLeadTime(dateIso, startTime, now)) {
+    return 'past';
+  }
   const lessonSet = new Set(availability.lessonSlots);
   const bufferSet = new Set(availability.bufferSlots);
   if (lessonSet.has(startTime)) return 'booked';
@@ -658,6 +703,10 @@ export async function createAtomicLessonBooking(
   if (cleanNotes) bookingPayload.notes = cleanNotes;
 
   try {
+    if (!isSlotPastLeadTime(input.date, input.time)) {
+      throw new Error('LEAD_TIME_NOT_MET');
+    }
+
     // Verify buffered availability first so legacy bookings missing a lock still enforce 30-min travel buffer
     const dateAvailability = await fetchSlotAvailabilityForDate(input.date);
     if (!isStartTimeAvailable(input.time, durationHours, dateAvailability.takenSlots)) {
@@ -706,7 +755,10 @@ export async function createAtomicLessonBooking(
       createdAt: new Date().toISOString(),
     };
   } catch (error) {
-    if (error instanceof Error && error.message === 'SLOT_TAKEN') {
+    if (
+      error instanceof Error &&
+      (error.message === 'SLOT_TAKEN' || error.message === 'LEAD_TIME_NOT_MET')
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `bookings/${bookingId}`);

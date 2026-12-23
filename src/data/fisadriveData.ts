@@ -413,6 +413,7 @@ export const FAQS = [
 ] as const;
 
 export const TURNAROUND_GAP_MINUTES = 30;
+export const MIN_BOOKING_LEAD_MINUTES = 60;
 
 export const SESSION_DURATION_OPTIONS = [
   { hours: 1 as const, label: '1 Hour', sublabel: 'Standard lesson' },

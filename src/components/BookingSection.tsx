@@ -20,6 +20,7 @@ import {
 } from '../data/fisadriveData';
 import { useAuth } from '../context/AuthContext';
 import {
+  BOOKING_LEAD_MINUTES,
   TRAVEL_BUFFER_MINUTES,
   buildBusinessEmailBookingUrl,
   buildBusinessWhatsAppBookingUrl,
@@ -28,8 +29,10 @@ import {
   createAtomicLessonBooking,
   fetchSlotAvailabilityForDate,
   formatBookingTimeRange,
+  formatLocalIsoDate,
   formatReadableDate,
   getSlotAvailabilityStatus,
+  isSlotPastLeadTime,
   isStartTimeAvailable,
   notifyBusinessOfBooking,
 } from '../lib/bookingsStore';
@@ -62,15 +65,16 @@ interface DayOption {
   monthShort: string;
 }
 
-function buildUpcomingDays(count = 12): DayOption[] {
+function buildUpcomingDays(count = 12, baseDate: Date = new Date()): DayOption[] {
   const days: DayOption[] = [];
-  for (let offset = 1; offset <= count; offset++) {
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
-    const iso = d.toISOString().split('T')[0];
+  for (let offset = 0; offset < count; offset++) {
+    const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
     days.push({
-      iso,
-      dayShort: d.toLocaleDateString('en-GB', { weekday: 'short' }),
+      iso: formatLocalIsoDate(d),
+      dayShort:
+        offset === 0
+          ? 'Today'
+          : d.toLocaleDateString('en-GB', { weekday: 'short' }),
       dayNum: d.toLocaleDateString('en-GB', { day: '2-digit' }),
       monthShort: d.toLocaleDateString('en-GB', { month: 'short' }),
     });
@@ -95,8 +99,23 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
     saveProfile,
   } = useAuth();
 
-  const upcomingDays = useMemo(() => buildUpcomingDays(12), []);
-  const [selectedDate, setSelectedDate] = useState<string>(upcomingDays[0]?.iso ?? '');
+  const [now, setNow] = useState<Date>(() => new Date());
+  const todayIso = formatLocalIsoDate(now);
+  const upcomingDays = useMemo(() => buildUpcomingDays(12, now), [todayIso]);
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    const initialNow = new Date();
+    const initialToday = formatLocalIsoDate(initialNow);
+    const hasTodayOpen = LESSON_TIME_SLOTS.some((slot) =>
+      isSlotPastLeadTime(initialToday, slot, initialNow)
+    );
+    if (hasTodayOpen) return initialToday;
+    const tomorrow = new Date(
+      initialNow.getFullYear(),
+      initialNow.getMonth(),
+      initialNow.getDate() + 1
+    );
+    return formatLocalIsoDate(tomorrow);
+  });
   const [durationHours, setDurationHours] = useState<SessionDurationHours>(1);
   const [selectedTime, setSelectedTime] = useState<string>('');
   const [availability, setAvailability] = useState<DateSlotAvailability>({
@@ -105,6 +124,14 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
     bufferSlots: [],
   });
   const [slotsLoading, setSlotsLoading] = useState<boolean>(false);
+
+  // Keep current clock updated so the 1-hour advance notice window stays accurate
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNow(new Date());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const [form, setForm] = useState({
     name: '',
@@ -162,7 +189,8 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
         setAvailability(nextAvailability);
         setSelectedTime((prevTime) =>
           prevTime &&
-          !isStartTimeAvailable(prevTime, durationHours, nextAvailability.takenSlots)
+          (!isSlotPastLeadTime(selectedDate, prevTime, new Date()) ||
+            !isStartTimeAvailable(prevTime, durationHours, nextAvailability.takenSlots))
             ? ''
             : prevTime
         );
@@ -179,12 +207,21 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
     };
   }, [selectedDate, bookingsVersion, durationHours]);
 
+  // Clear selected time if it drops inside the 1-hour notice window while the page stays open
+  useEffect(() => {
+    if (selectedTime && !isSlotPastLeadTime(selectedDate, selectedTime, now)) {
+      setSelectedTime('');
+    }
+  }, [now, selectedDate, selectedTime]);
+
   const openStartSlots = useMemo(
     () =>
-      LESSON_TIME_SLOTS.filter((slot) =>
-        isStartTimeAvailable(slot, durationHours, availability.takenSlots)
+      LESSON_TIME_SLOTS.filter(
+        (slot) =>
+          getSlotAvailabilityStatus(slot, durationHours, availability, selectedDate, now) ===
+          'available'
       ),
-    [durationHours, availability.takenSlots]
+    [durationHours, availability, selectedDate, now]
   );
 
   const selectedBufferRange = useMemo(
@@ -196,7 +233,8 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
     setDurationHours(nextDuration);
     if (
       selectedTime &&
-      !isStartTimeAvailable(selectedTime, nextDuration, availability.takenSlots)
+      (!isSlotPastLeadTime(selectedDate, selectedTime, now) ||
+        !isStartTimeAvailable(selectedTime, nextDuration, availability.takenSlots))
     ) {
       setSelectedTime('');
     }
@@ -223,6 +261,13 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
     }
     if (!selectedTime) {
       setErrorMsg('Please choose an available time slot.');
+      return false;
+    }
+    if (!isSlotPastLeadTime(selectedDate, selectedTime, new Date())) {
+      setSelectedTime('');
+      setErrorMsg(
+        `Lessons require at least ${BOOKING_LEAD_MINUTES} minutes notice. Please choose a later slot.`
+      );
       return false;
     }
     if (form.name.trim().length < 2) {
@@ -339,7 +384,13 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
           setNotifying(false);
         });
     } catch (err) {
-      if (err instanceof Error && err.message === 'SLOT_TAKEN') {
+      if (err instanceof Error && err.message === 'LEAD_TIME_NOT_MET') {
+        setShowReviewModal(false);
+        setSelectedTime('');
+        setErrorMsg(
+          `That slot is now less than ${BOOKING_LEAD_MINUTES} minutes away. Please pick a later time.`
+        );
+      } else if (err instanceof Error && err.message === 'SLOT_TAKEN') {
         setShowReviewModal(false);
         setSelectedTime('');
         setErrorMsg('That time slot was just booked. Please select another open time.');
@@ -782,7 +833,7 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
                     </label>
                     <span className="text-xs text-muted-foreground tabular-nums inline-flex items-center gap-1.5">
                       {slotsLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      {openStartSlots.length} {durationHours}-hr slots open
+                      {openStartSlots.length} {durationHours}-hr slots open · Same-day (1 hr notice)
                     </span>
                   </div>
                   <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
@@ -790,18 +841,22 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
                       const status = getSlotAvailabilityStatus(
                         slot,
                         durationHours,
-                        availability
+                        availability,
+                        selectedDate,
+                        now
                       );
                       const available = status === 'available';
                       const isSelected = selectedTime === slot;
                       const slotTitle =
-                        status === 'booked'
-                          ? 'Booked lesson'
-                          : status === 'buffer'
-                            ? `${TRAVEL_BUFFER_MINUTES}-minute travel buffer after previous lesson`
-                            : status === 'conflict'
-                              ? `Unavailable: not enough time for a ${TRAVEL_BUFFER_MINUTES}-minute travel buffer before the next booking`
-                              : `Available start time (includes ${TRAVEL_BUFFER_MINUTES}-minute travel buffer afterwards)`;
+                        status === 'past'
+                          ? `Unavailable: requires at least ${BOOKING_LEAD_MINUTES} minutes advance notice`
+                          : status === 'booked'
+                            ? 'Booked lesson'
+                            : status === 'buffer'
+                              ? `${TRAVEL_BUFFER_MINUTES}-minute travel buffer after previous lesson`
+                              : status === 'conflict'
+                                ? `Unavailable: not enough time for a ${TRAVEL_BUFFER_MINUTES}-minute travel buffer before the next booking`
+                                : `Available start time (includes ${TRAVEL_BUFFER_MINUTES}-minute travel buffer afterwards)`;
                       return (
                         <button
                           key={slot}
@@ -816,7 +871,7 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
                           className={`py-2.5 px-2 rounded-sm border text-sm font-mono tabular-nums transition-colors ${
                             status === 'buffer'
                               ? 'bg-amber/10 text-amber-dark/80 border-dashed border-amber/60 cursor-not-allowed'
-                              : status === 'booked' || status === 'conflict'
+                              : status === 'past' || status === 'booked' || status === 'conflict'
                                 ? 'bg-muted text-muted-foreground/50 border-border line-through cursor-not-allowed'
                                 : isSelected
                                   ? 'bg-amber text-charcoal border-amber font-semibold cursor-pointer'
