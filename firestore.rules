@@ -123,7 +123,12 @@ service cloud.firestore {
         && data.passResult is string && data.passResult.size() >= 2 && data.passResult.size() <= 80
         && data.comment is string && data.comment.size() >= 5 && data.comment.size() <= 500
         && data.rating is int && data.rating >= 1 && data.rating <= 5
-        && (!data.keys().hasAny(['photoUrl']) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && (!data.keys().hasAny(['photoUrl']) || (
+          data.photoUrl is string && (
+            (data.photoUrl.size() <= 500 && data.photoUrl.matches('^(https://|/).+')) ||
+            (data.photoUrl.size() <= 450000 && data.photoUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+          )
+        ))
         && data.createdByUid is string && isValidId(data.createdByUid)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;

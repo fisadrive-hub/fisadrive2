@@ -681,9 +681,19 @@ export const BookingSection: React.FC<BookingSectionProps> = ({
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-dark shrink-0" />
                       <span>Sending booking alert to Kaz&apos;s WhatsApp and email...</span>
                     </>
+                  ) : notifyStatus?.whatsapp === 'sent' &&
+                    notifyStatus?.email === 'sent' &&
+                    notifyStatus?.learnerEmail === 'sent' ? (
+                    <span className="text-emerald-800 font-medium">
+                      Booking details were sent to Kaz on WhatsApp and email ({CONTACT_INFO.email}), and a confirmation email was sent to {confirmedBooking.email}.
+                    </span>
                   ) : notifyStatus?.whatsapp === 'sent' && notifyStatus?.email === 'sent' ? (
                     <span className="text-emerald-800 font-medium">
                       All booking details were automatically sent to Kaz on WhatsApp and email ({CONTACT_INFO.email}).
+                    </span>
+                  ) : notifyStatus?.email === 'sent' && notifyStatus?.learnerEmail === 'sent' ? (
+                    <span className="text-emerald-800 font-medium">
+                      Confirmation emails were sent to {CONTACT_INFO.email} and {confirmedBooking.email}. Use the WhatsApp button below to also message Kaz.
                     </span>
                   ) : notifyStatus?.whatsapp === 'sent' ? (
                     <span className="text-emerald-800 font-medium">

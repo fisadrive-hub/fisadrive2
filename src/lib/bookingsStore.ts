@@ -5,6 +5,8 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -293,6 +295,7 @@ export type NotificationChannelStatus = 'sent' | 'not_configured' | 'failed';
 export interface BookingNotificationResult {
   whatsapp: NotificationChannelStatus;
   email: NotificationChannelStatus;
+  learnerEmail: NotificationChannelStatus;
 }
 
 function formatExperienceLabel(level?: ExperienceLevel): string {
@@ -414,7 +417,7 @@ export async function notifyBusinessOfBooking(
 ): Promise<BookingNotificationResult> {
   const user = auth.currentUser;
   if (!user) {
-    return { whatsapp: 'failed', email: 'failed' };
+    return { whatsapp: 'failed', email: 'failed', learnerEmail: 'failed' };
   }
 
   try {
@@ -428,7 +431,7 @@ export async function notifyBusinessOfBooking(
       body: JSON.stringify({ bookingId, event }),
     });
     if (!res.ok) {
-      return { whatsapp: 'failed', email: 'failed' };
+      return { whatsapp: 'failed', email: 'failed', learnerEmail: 'failed' };
     }
     const data = (await res.json()) as Partial<BookingNotificationResult>;
     const normalize = (v: unknown): NotificationChannelStatus =>
@@ -436,9 +439,10 @@ export async function notifyBusinessOfBooking(
     return {
       whatsapp: normalize(data.whatsapp),
       email: normalize(data.email),
+      learnerEmail: normalize(data.learnerEmail),
     };
   } catch {
-    return { whatsapp: 'failed', email: 'failed' };
+    return { whatsapp: 'failed', email: 'failed', learnerEmail: 'failed' };
   }
 }
 
@@ -804,28 +808,60 @@ export async function fetchMyBookings(uid: string): Promise<LessonBooking[]> {
     const q = query(
       collection(db, path),
       where('userId', '==', uid),
-      limit(50)
+      limit(200)
     );
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => mapDocToBooking(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+      .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
-export async function fetchAllBookingsForAdmin(): Promise<LessonBooking[]> {
+export async function fetchAllBookingsForAdmin(
+  pageSize = 100
+): Promise<LessonBooking[]> {
   const path = 'bookings';
   try {
-    const q = query(collection(db, path), limit(50));
+    const q = query(
+      collection(db, path),
+      orderBy('createdAt', 'desc'),
+      limit(pageSize)
+    );
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => mapDocToBooking(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+    return snap.docs.map((d) =>
+      mapDocToBooking(d.id, d.data() as Record<string, unknown>)
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeToAdminBookings(
+  pageSize: number,
+  onUpdate: (bookings: LessonBooking[]) => void,
+  onError: (error: unknown) => void
+): () => void {
+  const q = query(
+    collection(db, 'bookings'),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(
+        snap.docs.map((d) =>
+          mapDocToBooking(d.id, d.data() as Record<string, unknown>)
+        )
+      );
+    },
+    (error) => {
+      console.error('Live admin bookings subscription error:', error);
+      onError(error);
+    }
+  );
 }
 
 async function deleteBookingAvailabilityLocks(

@@ -475,19 +475,98 @@ async function sendBusinessWhatsAppAlert(text: string): Promise<ChannelResult> {
   }
 }
 
-async function sendBusinessEmailAlert(
+function buildLearnerEmailMessage(
+  booking: AuthoritativeBooking,
+  event: 'created' | 'confirmed' | 'cancelled'
+): { subject: string; text: string; html: string } {
+  const headline =
+    event === 'confirmed'
+      ? 'Your Lesson Is Confirmed'
+      : event === 'cancelled'
+        ? 'Your Lesson Has Been Cancelled'
+        : 'Booking Request Received';
+  const intro =
+    event === 'confirmed'
+      ? 'Kaz has confirmed your driving lesson with FisaDrive. Please remember to give at least 48 hours notice if you need to reschedule or cancel.'
+      : event === 'cancelled'
+        ? 'Your driving lesson booking has been cancelled and the time slot has been released. You can book a new lesson anytime on the FisaDrive website.'
+        : 'Thank you for booking with FisaDrive. Your request has been received and Kaz will confirm your lesson shortly.';
+
+  const unit = booking.durationHours === 1 ? 'hr' : 'hrs';
+  const timeRange = `${booking.time} – ${booking.endTime} (${booking.durationHours} ${unit})`;
+  const readableDate = formatDateReadableServer(booking.date);
+  const fullAddress = [booking.address1, booking.city, booking.postcode].filter(Boolean).join(', ');
+  const contactPhone = '07429 494 921';
+  const contactEmail = (process.env.BUSINESS_EMAIL || DEFAULT_BUSINESS_EMAIL).trim();
+
+  const lines = [
+    `Hi ${booking.name},`,
+    '',
+    intro,
+    '',
+    `Reference: ${booking.reference}`,
+    `Course: ${booking.service}`,
+    `Date: ${readableDate}`,
+    `Lesson Time: ${timeRange}`,
+    `Pick-Up Address: ${fullAddress}`,
+  ];
+  if (booking.notes) lines.push(`Notes: ${booking.notes}`);
+  lines.push('', `Questions? Call or WhatsApp Kaz on ${contactPhone} or reply to ${contactEmail}.`);
+
+  const rows: Array<[string, string]> = [
+    ['Reference', booking.reference],
+    ['Course', booking.service],
+    ['Date', readableDate],
+    ['Lesson Time', timeRange],
+    ['Pick-Up Address', fullAddress],
+  ];
+  if (booking.notes) rows.push(['Notes', booking.notes]);
+
+  const tableRowsHtml = rows
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e4e9;color:#5b606a;font-size:13px;width:140px;">${escapeHtml(
+          label
+        )}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e4e9;color:#16161d;font-size:13px;font-weight:600;">${escapeHtml(
+          value
+        )}</td></tr>`
+    )
+    .join('');
+
+  const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;background:#fafafa;padding:24px;color:#16161d;">
+    <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e4e9;border-radius:4px;overflow:hidden;">
+      <div style="background:#16161d;color:#ffffff;padding:18px 20px;">
+        <div style="font-size:12px;color:#f7b91a;font-weight:bold;letter-spacing:0.06em;text-transform:uppercase;">FisaDrive</div>
+        <h2 style="margin:4px 0 0;font-size:20px;">${escapeHtml(headline)}</h2>
+      </div>
+      <div style="padding:16px 20px 8px;font-size:14px;line-height:1.5;color:#16161d;">
+        <p style="margin:0 0 8px;">Hi ${escapeHtml(booking.name)},</p>
+        <p style="margin:0 0 12px;color:#4a4f59;">${escapeHtml(intro)}</p>
+      </div>
+      <table style="width:100%;border-collapse:collapse;">${tableRowsHtml}</table>
+      <div style="padding:14px 20px;font-size:12px;color:#5b606a;background:#fafafa;">
+        Need help? Call or WhatsApp Kaz on <strong>${escapeHtml(contactPhone)}</strong> or email <strong>${escapeHtml(contactEmail)}</strong>.
+      </div>
+    </div>
+  </body></html>`;
+
+  const subject = `FisaDrive — ${headline} (${booking.reference})`;
+  return { subject, text: lines.join('\n'), html };
+}
+
+async function sendResendEmail(
+  toEmail: string,
   message: { subject: string; text: string; html: string },
-  replyToEmail: string
+  replyToEmail?: string
 ): Promise<ChannelResult> {
   const apiKey = (process.env.RESEND_API_KEY || '').trim();
   const fromEmail = (process.env.RESEND_FROM_EMAIL || 'FisaDrive Bookings <onboarding@resend.dev>').trim();
-  const toEmail = (process.env.BUSINESS_EMAIL || DEFAULT_BUSINESS_EMAIL).trim();
 
   if (!apiKey) {
     return 'not_configured';
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
-    console.error('Invalid BUSINESS_EMAIL configuration.');
+  if (!/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(toEmail)) {
+    console.error('Invalid recipient email configuration.');
     return 'failed';
   }
 
@@ -498,7 +577,7 @@ async function sendBusinessEmailAlert(
     text: message.text,
     html: message.html,
   };
-  if (/^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(replyToEmail)) {
+  if (replyToEmail && /^[^\s@\r\n]+@[^\s@\r\n]+\.[^\s@\r\n]+$/.test(replyToEmail)) {
     payload.reply_to = replyToEmail;
   }
 
@@ -522,7 +601,18 @@ async function sendBusinessEmailAlert(
   }
 }
 
-const recentNotifications = new Map<string, { at: number; result: { whatsapp: ChannelResult; email: ChannelResult } }>();
+async function sendBusinessEmailAlert(
+  message: { subject: string; text: string; html: string },
+  replyToEmail: string
+): Promise<ChannelResult> {
+  const toEmail = (process.env.BUSINESS_EMAIL || DEFAULT_BUSINESS_EMAIL).trim();
+  return sendResendEmail(toEmail, message, replyToEmail);
+}
+
+const recentNotifications = new Map<
+  string,
+  { at: number; result: { whatsapp: ChannelResult; email: ChannelResult; learnerEmail: ChannelResult } }
+>();
 const NOTIFY_DEDUP_TTL_MS = 10 * 60 * 1000;
 const NOTIFY_DEDUP_MAX = 500;
 
@@ -641,8 +731,17 @@ async function startServer() {
     pruneNotificationCache(now);
 
     const cached = recentNotifications.get(cacheKey);
-    if (cached && cached.result.whatsapp !== 'failed' && cached.result.email !== 'failed') {
-      if (cached.result.whatsapp === 'sent' || cached.result.email === 'sent') {
+    if (
+      cached &&
+      cached.result.whatsapp !== 'failed' &&
+      cached.result.email !== 'failed' &&
+      cached.result.learnerEmail !== 'failed'
+    ) {
+      if (
+        cached.result.whatsapp === 'sent' ||
+        cached.result.email === 'sent' ||
+        cached.result.learnerEmail === 'sent'
+      ) {
         res.json({ ...cached.result, deduplicated: true });
         return;
       }
@@ -670,14 +769,17 @@ async function startServer() {
       return;
     }
 
-    const message = buildNotificationMessage(booking, event);
-    const [whatsapp, email] = await Promise.all([
-      sendBusinessWhatsAppAlert(message.text),
-      sendBusinessEmailAlert(message, booking.email),
+    const businessMessage = buildNotificationMessage(booking, event);
+    const learnerMessage = buildLearnerEmailMessage(booking, event);
+    const businessReplyEmail = (process.env.BUSINESS_EMAIL || DEFAULT_BUSINESS_EMAIL).trim();
+    const [whatsapp, email, learnerEmail] = await Promise.all([
+      sendBusinessWhatsAppAlert(businessMessage.text),
+      sendBusinessEmailAlert(businessMessage, booking.email),
+      sendResendEmail(booking.email, learnerMessage, businessReplyEmail),
     ]);
 
-    const result = { whatsapp, email };
-    if (whatsapp === 'sent' || email === 'sent') {
+    const result = { whatsapp, email, learnerEmail };
+    if (whatsapp === 'sent' || email === 'sent' || learnerEmail === 'sent') {
       recentNotifications.set(cacheKey, { at: now, result });
     }
     res.json(result);

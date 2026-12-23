@@ -56,7 +56,9 @@ export async function fetchStudentStories(): Promise<StudentStory[]> {
   }
 }
 
-async function compressImageToJpegBlob(file: File): Promise<Blob> {
+const MAX_DATA_URL_LENGTH = 380_000;
+
+async function compressImageToDataUrl(file: File): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -66,58 +68,62 @@ async function compressImageToJpegBlob(file: File): Promise<Blob> {
       el.src = objectUrl;
     });
 
-    const maxEdge = 960;
-    const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
-    const width = Math.max(1, Math.round(img.width * scale));
-    const height = Math.max(1, Math.round(img.height * scale));
+    const attempts: Array<{ maxEdge: number; quality: number }> = [
+      { maxEdge: 880, quality: 0.8 },
+      { maxEdge: 760, quality: 0.72 },
+      { maxEdge: 640, quality: 0.65 },
+      { maxEdge: 520, quality: 0.58 },
+    ];
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      return file;
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.maxEdge / Math.max(img.width, img.height));
+      const width = Math.max(1, Math.round(img.width * scale));
+      const height = Math.max(1, Math.round(img.height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Image compression is unavailable in this browser.');
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+      if (dataUrl.length <= MAX_DATA_URL_LENGTH) {
+        return dataUrl;
+      }
     }
 
-    ctx.drawImage(img, 0, 0, width, height);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((result) => resolve(result), 'image/jpeg', 0.84)
-    );
-    return blob || file;
+    throw new Error('Selected photo is too large. Please choose a smaller image.');
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
 }
 
+function sanitizePhotoUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (
+    /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed) &&
+    trimmed.length <= 450_000
+  ) {
+    return trimmed;
+  }
+  if (/^(https:\/\/|\/).+/.test(trimmed) && trimmed.length <= 500) {
+    return trimmed;
+  }
+  return '';
+}
+
+/**
+ * Compresses the photo in-browser into a persistent data URL stored directly in
+ * Firestore with the student story—no local server disk folder required.
+ */
 export async function uploadStudentPhotoFile(file: File): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) {
+  if (!auth.currentUser) {
     throw new Error('Please sign in first.');
   }
-
-  const idToken = await user.getIdToken();
-  const compressed = await compressImageToJpegBlob(file);
-  const contentType =
-    compressed.type === 'image/png' || compressed.type === 'image/webp'
-      ? compressed.type
-      : 'image/jpeg';
-
-  const res = await fetch('/api/student-photos', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      'Content-Type': contentType,
-    },
-    body: compressed,
-  });
-
-  if (!res.ok) {
-    const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errPayload.error || 'Could not upload student photo.');
-  }
-
-  const payload = (await res.json()) as { url: string };
-  return payload.url;
+  return compressImageToDataUrl(file);
 }
 
 export interface CreateStudentStoryInput {
@@ -139,7 +145,7 @@ export async function createStudentStory(
 
   const storyId = `story_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const safeRating = Math.min(5, Math.max(1, Math.round(input.rating)));
-  const cleanPhoto = (input.photoUrl || '').trim().slice(0, 500);
+  const cleanPhoto = sanitizePhotoUrl(input.photoUrl);
 
   const payload: Record<string, unknown> = {
     studentName: input.studentName.trim().slice(0, 80),

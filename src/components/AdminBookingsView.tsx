@@ -22,10 +22,10 @@ import {
   buildBusinessWhatsAppBookingUrl,
   buildStudentEmailBookingUrl,
   computeTravelBufferRange,
-  fetchAllBookingsForAdmin,
   formatBookingTimeRange,
   formatReadableDate,
   notifyBusinessOfBooking,
+  subscribeToAdminBookings,
   updateBookingStatusAsAdmin,
 } from '../lib/bookingsStore';
 import type { LessonBooking } from '../types/booking';
@@ -49,6 +49,9 @@ export const AdminBookingsView: React.FC<AdminBookingsViewProps> = ({
   const [section, setSection] = useState<'bookings' | 'stories'>(initialSection);
   const [bookings, setBookings] = useState<LessonBooking[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [pageSize, setPageSize] = useState(100);
+  const [sortBy, setSortBy] = useState<'newest' | 'lessonDate'>('newest');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [tab, setTab] = useState<'pending' | 'confirmed' | 'cancelled' | 'all'>('pending');
 
@@ -58,19 +61,21 @@ export const AdminBookingsView: React.FC<AdminBookingsViewProps> = ({
 
   useEffect(() => {
     if (!authReady || !isAdmin) return;
-    let cancelled = false;
     setLoading(true);
-    fetchAllBookingsForAdmin()
-      .then((list) => {
-        if (!cancelled) setBookings(list);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, isAdmin]);
+    setLoadError('');
+    const unsubscribe = subscribeToAdminBookings(
+      pageSize,
+      (list) => {
+        setBookings(list);
+        setLoading(false);
+      },
+      () => {
+        setLoadError('Could not load live bookings right now. Please refresh and try again.');
+        setLoading(false);
+      }
+    );
+    return unsubscribe;
+  }, [authReady, isAdmin, pageSize]);
 
   const counts = useMemo(
     () => ({
@@ -83,9 +88,16 @@ export const AdminBookingsView: React.FC<AdminBookingsViewProps> = ({
   );
 
   const visible = useMemo(() => {
-    if (tab === 'all') return bookings;
-    return bookings.filter((b) => b.status === tab);
-  }, [bookings, tab]);
+    const filtered = tab === 'all' ? bookings : bookings.filter((b) => b.status === tab);
+    if (sortBy === 'lessonDate') {
+      return [...filtered].sort((a, b) =>
+        `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
+      );
+    }
+    return [...filtered].sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+  }, [bookings, tab, sortBy]);
 
   const handleStatusChange = async (
     booking: LessonBooking,
@@ -260,6 +272,17 @@ export const AdminBookingsView: React.FC<AdminBookingsViewProps> = ({
 
                   {visible.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Sort bookings"
+                        value={sortBy}
+                        onChange={(e) =>
+                          setSortBy(e.target.value as 'newest' | 'lessonDate')
+                        }
+                        className="px-3 py-2 text-xs font-medium bg-surface border border-border rounded-sm text-charcoal cursor-pointer"
+                      >
+                        <option value="newest">Newest requests first</option>
+                        <option value="lessonDate">Sort by lesson date</option>
+                      </select>
                       <a
                         href={buildAllBookingsWhatsAppUrl(
                           visible,
@@ -287,6 +310,15 @@ export const AdminBookingsView: React.FC<AdminBookingsViewProps> = ({
                     </div>
                   )}
                 </div>
+
+                {loadError && (
+                  <p
+                    role="alert"
+                    className="mb-4 text-sm font-medium text-red-700 bg-red-50 border border-red-200 px-4 py-2.5 rounded-sm"
+                  >
+                    {loadError}
+                  </p>
+                )}
 
                 {loading ? (
                   <div className="py-12 flex justify-center">
@@ -428,6 +460,18 @@ export const AdminBookingsView: React.FC<AdminBookingsViewProps> = ({
                         </div>
                       </div>
                     ))}
+
+                    {bookings.length >= pageSize && (
+                      <div className="pt-2 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => setPageSize((prev) => prev + 100)}
+                          className="px-5 py-2.5 text-sm font-medium border border-border bg-surface hover:border-charcoal text-charcoal rounded-sm cursor-pointer transition-colors"
+                        >
+                          Load older bookings (showing newest {bookings.length})
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </>
